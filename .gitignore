@@ -15,3 +15,4 @@ data/
 *.pt
 *.pth
 *.ckpt
+checkpoints/

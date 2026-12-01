@@ -1,55 +1,153 @@
-from torch.utils.data import Dataset,DataLoader
-from torch.nn.utils.rnn import pad_sequence
-import torch
-from tokenizers import  Tokenizer 
-from datasets import load_from_disk
+from __future__ import annotations
 
-PAD_IDX,SOS_IDX,EOS_IDX,UNK_IDX=0,1,2,3
+from pathlib import Path
+
+import torch
+from datasets import load_from_disk
+from tokenizers import Tokenizer
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader, Dataset
+
+
+def get_special_ids(tokenizer: Tokenizer) -> dict[str, int]:
+    ids = {
+        "pad": tokenizer.token_to_id("[PAD]"),
+        "unk": tokenizer.token_to_id("[UNK]"),
+        "bos": tokenizer.token_to_id("[BOS]"),
+        "eos": tokenizer.token_to_id("[EOS]"),
+    }
+    missing = [name for name, token_id in ids.items() if token_id is None]
+    if missing:
+        raise ValueError(
+            f"Tokenizer is missing special tokens: {', '.join(missing)}"
+        )
+    return ids
+
 
 class TranslationDataset(Dataset):
-    def __init__(self,hf_split,en_tokenizer,ur_tokenizer,max_len=64):
+    def __init__(self, hf_split, en_tokenizer, ur_tokenizer, max_len=64):
         super().__init__()
-        self.data=hf_split
-        self.en_tokenizer=en_tokenizer
-        self.ur_tokenizer=ur_tokenizer
-        self.max_len=max_len
+        self.data = hf_split
+        self.en_tokenizer = en_tokenizer
+        self.ur_tokenizer = ur_tokenizer
+        self.max_len = max_len
 
-    def _len_(self):
+        if max_len < 2:
+            raise ValueError("max_len must include BOS and EOS tokens")
+
+        self.en_special = get_special_ids(en_tokenizer)
+        self.ur_special = get_special_ids(ur_tokenizer)
+
+    def __len__(self) -> int:
         return len(self.data)
 
-    def __getitem__(self,idx):
-        en_sent=self.data[idx]['en']
-        ur_sent=self.data[idx]['ur']
+    def __getitem__(self, idx):
+        en_sentence = self.data[idx]["en"]
+        ur_sentence = self.data[idx]["ur"]
 
-        en_ids=[SOS_IDX]+self.en_tokenizer.encode(en_sent).ids[:self.max_len-2]+[EOS_IDX]
-        ur_ids=[SOS_IDX]+self.ur_tokenizer.ecode(ur_sent).ids[:self.max_len-2]+[EOS_IDX]
+        if not isinstance(en_sentence, str) or not isinstance(ur_sentence, str):
+            raise TypeError("Source and target examples must contain strings")
 
-        return torch.tensor(en_ids,dtype=torch.long),torch.tensor(ur_ids,dtype=torch.long)
+        en_ids = self.en_tokenizer.encode(en_sentence).ids
+        ur_ids = self.ur_tokenizer.encode(ur_sentence).ids
+
+        en_ids = en_ids[: max(0, self.max_len - 2)]
+        ur_ids = ur_ids[: max(0, self.max_len - 2)]
+
+        source = [self.en_special["bos"]] + en_ids + [self.en_special["eos"]]
+        target = [self.ur_special["bos"]] + ur_ids + [self.ur_special["eos"]]
+
+        return (
+            torch.tensor(source, dtype=torch.long),
+            torch.tensor(target, dtype=torch.long),
+        )
+
 
 def collate_fn(batch):
-    src_batch,trg_batch=zip(*batch)
-    src_padded=pad_sequence(list(src_batch),batch_first=True,padding_value=PAD_IDX)
-    trg_padded=pad_sequence(list(trg_batch),batch_first=True,padding_value=PAD_IDX)
+    source_batch, target_batch = zip(*batch)
+    source_lengths = torch.tensor(
+        [len(source) for source in source_batch],
+        dtype=torch.long,
+    )
+    source_padded = pad_sequence(
+        source_batch,
+        batch_first=True,
+        padding_value=0,
+    )
+    target_padded = pad_sequence(
+        target_batch,
+        batch_first=True,
+        padding_value=0,
+    )
 
-    return src_padded,trg_padded
+    return source_padded, target_padded, source_lengths
 
-def get_dataloader(prc_path='data\processed',tok_path='tokenizers',batch_size=128):
-    dataset=load_from_disk(prc_path)
-    en_tok=Tokenizer.from_file(f"{tok_path}/en_tokenizer")
-    ur_tok=Tokenizer.from_file(f"{tok_path}/ur_tokenizer")
 
-    train_split=dataset['train']
-    test_split=dataset['test']
-    val_split=dataset['validation']
+def make_collate_fn(source_pad_id: int, target_pad_id: int):
+    def collate(batch):
+        source_batch, target_batch = zip(*batch)
+        source_lengths = torch.tensor(
+            [len(source) for source in source_batch],
+            dtype=torch.long,
+        )
+        source_padded = pad_sequence(
+            source_batch,
+            batch_first=True,
+            padding_value=source_pad_id,
+        )
+        target_padded = pad_sequence(
+            target_batch,
+            batch_first=True,
+            padding_value=target_pad_id,
+        )
+        return source_padded, target_padded, source_lengths
 
-    train_ds=TranslationDataset(train_split,en_tok,ur_tok)
-    test_ds=TranslationDataset(test_split,en_tok,ur_tok)
-    val_ds=TranslationDataset(val_split,en_tok,ur_tok)
+    return collate
 
-    train_laoder=DataLoader(train_ds,batch_size=batch_size,collate_fn=collate_fn,pin_memory=True)
-    test_loader=DataLoader(test_ds,batch_size=batch_size,collate_fn=collate_fn,pin_memory=True)
-    val_loader=DataLoader(val_ds,batch_size=batch_size,collate_fn=collate_fn,pin_memory=True)
 
-    return train_laoder,test_loader,val_loader,en_tok,ur_tok
+def get_dataloader(
+    prc_path="data/processed",
+    tok_path="tokenizers",
+    batch_size=128,
+    max_len=64,
+):
+    dataset = load_from_disk(prc_path)
+    en_tok = Tokenizer.from_file(str(Path(tok_path) / "en_tokenizer.json"))
+    ur_tok = Tokenizer.from_file(str(Path(tok_path) / "ur_tokenizer.json"))
+
+    split_names = ("train", "validation", "test")
+    missing = [name for name in split_names if name not in dataset]
+    if missing:
+        raise ValueError(f"Missing dataset splits: {', '.join(missing)}")
+
+    train_ds = TranslationDataset(dataset["train"], en_tok, ur_tok, max_len)
+    validation_ds = TranslationDataset(dataset["validation"], en_tok, ur_tok, max_len)
+    test_ds = TranslationDataset(dataset["test"], en_tok, ur_tok, max_len)
+    batch_collate = make_collate_fn(
+        en_tok.token_to_id("[PAD]"),
+        ur_tok.token_to_id("[PAD]"),
+    )
+
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=batch_size,
+        shuffle=True,
+        collate_fn=batch_collate,
+        pin_memory=torch.cuda.is_available(),
+    )
+    validation_loader = DataLoader(
+        validation_ds,
+        batch_size=batch_size,
+        collate_fn=batch_collate,
+        pin_memory=torch.cuda.is_available(),
+    )
+    test_loader = DataLoader(
+        test_ds,
+        batch_size=batch_size,
+        collate_fn=batch_collate,
+        pin_memory=torch.cuda.is_available(),
+    )
+
+    return train_loader, validation_loader, test_loader, en_tok, ur_tok
 
 

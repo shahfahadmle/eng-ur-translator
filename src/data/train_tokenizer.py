@@ -10,7 +10,7 @@ from tokenizers.trainers import BpeTrainer
 DATA_PATH = Path("data/processed")
 TOKENIZER_DIR = Path("tokenizers")
 VOCAB_SIZE = 16_000
-SPECIAL_TOKENS = ["[UNK]", "[PAD]", "[BOS]", "[EOS]"]
+SPECIAL_TOKENS = ["[PAD]", "[UNK]", "[BOS]", "[EOS]"]
 
 
 def iter_texts(dataset: Dataset, column: str) -> Iterator[str]:

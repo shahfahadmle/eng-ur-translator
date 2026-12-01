@@ -1,21 +1,12 @@
-import unicodedata
-import re
 from datasets import DatasetDict, load_from_disk
 
-RAW_PATH='data/raw/'
-OUTPUT_PATH='data/processed/'
+try:
+    from .text_normalizer import clean_english, clean_urdu
+except ImportError:
+    from text_normalizer import clean_english, clean_urdu
 
-def clean_english(text:str)->str:
-    text=unicodedata.normalize('NFKC',text)
-    text=re.sub(r'\s+',' ',text).strip()
-
-    return text
-
-def clean_urdu(text:str)->str:
-    text=unicodedata.normalize('NFKC',text)
-    text=re.sub(r'\s+'," ",text).strip()
-
-    return text
+RAW_PATH = "data/raw/"
+OUTPUT_PATH = "data/processed/"
 def preproces_batch(batch):
     eng_batch=[]
     urdu_batch=[]
